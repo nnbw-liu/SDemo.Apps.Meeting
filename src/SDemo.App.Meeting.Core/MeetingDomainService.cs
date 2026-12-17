@@ -22,6 +22,11 @@ public sealed class MeetingDomainService
         _clock = clock ?? TimeProvider.System;
     }
 
+    /// <summary>议题集合或引用发生变化（KB 引用同步循环据此立即补一轮）。</summary>
+    public event Action? TopicsChanged;
+
+    private void NotifyTopicsChanged() => TopicsChanged?.Invoke();
+
     public MeetingDomain Get(string meetingId)
     {
         var meeting = _session.GetMeeting(meetingId)
@@ -56,7 +61,9 @@ public sealed class MeetingDomainService
             _clock.GetUtcNow(),
             _clock.GetUtcNow());
 
-        return _session.InsertTopic(topic);
+        var created = _session.InsertTopic(topic);
+        NotifyTopicsChanged();
+        return created;
     }
 
     public TopicRecord UpdateTopic(string topicId, string? title = null, string? summary = null, IEnumerable<string>? refs = null)
@@ -73,6 +80,7 @@ public sealed class MeetingDomainService
         };
 
         _session.UpdateTopic(updated);
+        NotifyTopicsChanged();
         return updated;
     }
 
@@ -81,6 +89,7 @@ public sealed class MeetingDomainService
         _ = _session.GetTopic(topicId)
             ?? throw new MeetingException(MeetingErrorCodes.TopicNotFound, $"议题不存在：{topicId}");
         _session.SoftDeleteTopic(topicId);
+        NotifyTopicsChanged();
     }
 
     // ── 决议 ────────────────────────────────────────────────────────────

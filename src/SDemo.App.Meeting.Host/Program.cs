@@ -65,13 +65,23 @@ public static class Program
                 t => Log($"补投结束：{t.Exception?.GetBaseException().Message ?? "ok"}"),
                 TaskScheduler.Default);
 
+            host.StartKbRefSync();
+
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
             var window = new MainWindow(services, Path.Combine(MeetingConstants.ResolveDataDir(), "webview2"));
+            var recorder = (IRecorderController)services.GetService(typeof(IRecorderController))!;
+            var widget = new RecordingWidgetWindow(recorder, () =>
+            {
+                if (!window.IsVisible) window.Show();
+                if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                window.Activate();
+            });
             app.MainWindow = window;
             Log("窗口已创建，进入消息循环");
 
             // 窗口关掉就退出；MCP 由 finally 里的 host.Dispose 收尾（runtime 文件转 stopped）
             var code = app.Run(window);
+            widget.Dispose();
             Log($"消息循环结束 code={code}");
             return code;
         }
@@ -570,6 +580,7 @@ public static class Program
             writeRuntimeFile: !o.Flag("no-runtime-file"));
 
         server.Start(o.Int("port", 0));
+        app.StartKbRefSync();
 
         using var done = new ManualResetEventSlim();
         server.ShutdownRequested = done.Set;

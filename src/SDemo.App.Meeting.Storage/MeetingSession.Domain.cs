@@ -51,6 +51,25 @@ public sealed partial class MeetingSession
         return r.Read() ? ReadTopic(r) : null;
     }
 
+    public IReadOnlyList<TopicRecord> ListAllTopics(int limit = 1000)
+    {
+        using var conn = _db.Connect();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT t.* FROM mtg_topic t
+              JOIN mtg_meeting m ON m.id = t.meeting_id
+             WHERE t.deleted_at IS NULL AND m.deleted_at IS NULL
+             ORDER BY t.updated_at, t.id
+             LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 5000));
+
+        using var r = cmd.ExecuteReader();
+        var list = new List<TopicRecord>();
+        while (r.Read()) list.Add(ReadTopic(r));
+        return list;
+    }
+
     public int NextTopicOrdinal(string meetingId)
     {
         using var conn = _db.Connect();

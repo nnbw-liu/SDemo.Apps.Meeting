@@ -119,6 +119,14 @@ internal sealed class MeetingHost : IDisposable
 
     private KbProjectionService? _projection;
 
+    private KbRefSyncLoop? _refSyncLoop;
+
+    /// <summary>起 KB 引用登记后台循环（GUI 与 serve 都起；KB 不在时自动跳过并下轮重试）。</summary>
+    public void StartKbRefSync()
+    {
+        _refSyncLoop ??= new KbRefSyncLoop(Session, Domain, Program.Log);
+    }
+
     /// <summary>
     /// 启动时补投一次没成功的投影（KB 可能上次没开）。只补次数不多的，避免每次开都撞同一个错误。
     /// </summary>
@@ -163,6 +171,8 @@ internal sealed class MeetingHost : IDisposable
 
     public void Dispose()
     {
+        _refSyncLoop?.Dispose();
+        _refSyncLoop = null;
         Server?.Dispose();
         Server = null;
         Database.Dispose();

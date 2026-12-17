@@ -9,8 +9,9 @@ namespace SDemo.App.Meeting.Core;
 /// 把会议投影进 sdemo.kb（kb-design §3.4「写入面」）。
 ///
 /// 三条约定：
-/// 1. **写入自动、定格显式**：默认 `staging` + `kind=decision`；用户归档才 `promote` 到 `durable`。
-/// 2. **幂等**：`idempotencyKey` 由正文内容哈希算出来，重复投影不会在 KB 里长第二份。
+/// 1. **归档一次写成 durable**：KB 的 `/v1/promote` 只给 KB 界面 / Agent 调，应用自己调会 403；
+///    所以 `ProjectAsync` 默认直接 `retention=durable`，调用方不要再补 promote。
+/// 2. **幂等**：`idempotencyKey` 由正文内容 + retention 哈希算出来，重复投影不会在 KB 里长第二份。
 /// 3. **KB 不在也不阻塞**：失败只记 `Failed` + 次数，后台可重试。
 ///
 /// 注意：KB 契约默认"会议原始转写不进 KB"（噪音/隐私/体积）；只有用户显式归档时才连转写一起写，

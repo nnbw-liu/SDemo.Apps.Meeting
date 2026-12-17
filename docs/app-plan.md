@@ -1,6 +1,6 @@
 # 主程序（应用外壳）实施计划
 
-> 状态：**P0 进行中（2026-11-16）**
+> 状态：**P0–P4 全部完成（2026-12-17 收尾）**
 > 范围：把 sdemo.meeting 从"数据管线 + 只读查看器"做成"能被 Hub 安装、打开就能用"的应用。
 > 关联：[meeting-design.md](meeting-design.md) · [asr-runtime.md](asr-runtime.md) · [ui-mockups/](ui-mockups/README.md) · [hub-protocol](../../../docs/contracts/hub-protocol.md)
 
@@ -88,14 +88,14 @@ SDemo.Meeting.exe
 | 拿不到 WebView2 事件 | WPF 的 `BlazorWebView.WebView` 在 ctor 里还是 null | 钩子挪到 `Loaded`，并做空判断 |
 | 空 POST 到 `/v1/shutdown` 回 411 | `HttpListener` 要求 `Content-Length` | 客户端带 `Content-Length: 0`（curl 用 `-d ''`） |
 
-### P1 · 录音（1 周）🟡 2026-11-16 主体完成
+### P1 · 录音（1 周）✅ 2026-12-17 完成（真机录音仍受本机麦克风权限阻塞）
 
 | # | 任务 | 验收 | 状态 |
 | --- | --- | --- | --- |
 | P1-1 | 主界面「开始录音」+ 计时 + 结束 | 点一下开录，再点结束 | ✅ 代码就位；本机麦克风被拒，只验到失败分支 |
 | P1-2 | 双轨选择（麦克风 / 环回）+ 设备不可用时的可读提示 | 无权限时提示去设置，不崩不挂 | ✅ 实机验证（截图见下） |
 | P1-3 | 录音后自动转写 + 进度条 + 取消 | 界面能看到进度；取消保留已完成段 | ✅ 状态机有 9 个测试覆盖；真机待麦克风权限 |
-| P1-4 | 桌面录音小组件（mockup 06，半透明置顶） | 录音时出现，结束后消失 | ⬜ 推迟到 P2 之后（要单开一个 Window，先把主流程坐实） |
+| P1-4 | 桌面录音小组件（mockup 06，半透明置顶） | 录音时出现，结束后消失 | ✅ `RecordingWidgetWindow`：录音期间出现，半透明置顶、不抢焦点、不进 Alt+Tab；结束/取消后自动隐藏；`主窗口` 可拉回主界面 |
 
 **落地细节**
 
@@ -105,6 +105,7 @@ SDemo.Meeting.exe
 - UI 是 `Web/RecordPanel.razor`：录音卡在侧栏「● 录音」里展开；没有会议时默认展开。
 - 计时用 `Timer` 每秒推快照，界面不做假动画。
 - 停止后自动挂 `audio_asset` 并转写，进度以 `AsrProgress` 推给进度条。
+- 录音小组件：`Host/RecordingWidgetWindow` 订阅 `IRecorderController.Changed`，只读快照显示计时/标题；结束调 `StopAsync`（随即隐藏，转写进度留在主界面录音卡）、取消调 `CancelAsync`，不复制状态机。窗口用 `ShowActivated=False` + `WS_EX_NOACTIVATE`/`WS_EX_TOOLWINDOW`，定位到工作区右下角；主窗口关掉时随进程退出。
 
 **踩到的坑**
 
@@ -117,13 +118,13 @@ SDemo.Meeting.exe
 `设置 → 隐私和安全性 → 麦克风 → 允许桌面应用访问麦克风`。放开后 `dotnet test` 里的真实采集仍不覆盖，
 需要人工点一次「开始录音 → 停止并转写」。
 
-### P2 · 议题 / 决议 / 候选编辑（1.5 周）🟡 2026-11-16 主体完成
+### P2 · 议题 / 决议 / 候选编辑（1.5 周）✅ 2026-12-17 完成
 
 | # | 任务 | 验收 | 状态 |
 | --- | --- | --- | --- |
 | P2-1 | 会议详情三栏（时间轴 / 转写 / 检视栏），对齐 mockup 02 | 能看到议题列表与计数 | ✅ 右栏落地（时间轴仍是时间码按钮，未做横向时间轴） |
 | P2-2 | 段落"标为决议"/"标为候选"，带 anchor（时间码） | 从转写直接生成决议/候选 | ✅ 实机点过：决议带 `00:00:00` anchor 进右栏 |
-| P2-3 | 议题增删改、refs 编辑、确认决议、候选三态 | 不碰命令行能走完一场会 | 🟡 议题加/删、确认决议、候选拒绝已通；**改名与 refs 编辑未做**；`intaken` 需 plannerRef，界面暂只提供"不做" |
+| P2-3 | 议题增删改、refs 编辑、确认决议、候选三态 | 不碰命令行能走完一场会 | ✅ 议题加/删/改名/refs 编辑（含清空）、确认决议、候选拒绝、候选「已安排」/已安排「改引用」回填 `plannerRef` 全部已通 |
 | P2-4 | 结果页显示审计（谁改了什么） | `meeting audit` 的内容能在界面里看到 | ✅ 右栏「最近改动」；**UI 写操作也落审计**（actor=User） |
 
 **落地细节**
@@ -132,6 +133,8 @@ SDemo.Meeting.exe
 - `MeetingResult.razor`：段落多两个按钮「标为决议 / 标为候选」，按**当前选中议题**归档并带 `anchorMs`。
 - 未选议题时也能标（topicId 为空），决议/候选不强制挂议题。
 - UI 写操作与 MCP 写操作**都落 `mtg_audit`**，actor 分别是 `User` / `Agent`。
+- 议题行 `✎` 内联编辑标题与 refs（每行一个 `sdemo.*` URI，保存走 `UpdateTopic`，空 refs 表示清空）；右栏显示 refs 列表。
+- 候选项 `已安排` 展开 plannerRef 输入框 → `MarkAction(Intaken, plannerRef)`；`Intaken` 项提供 `改引用` 回填/修正引用；写操作均落审计。
 
 **踩到的坑（重要）**
 
@@ -142,14 +145,15 @@ SDemo.Meeting.exe
 | 组件异常导致整页空白 | 没有错误边界 | 根组件换成 `MainShell.razor`（`<ErrorBoundary>`），炸了显示异常正文 |
 | WebView2 偶发只画背景色 | 多实例共用 user data folder / 残留锁 | 每个实例用 `<数据根>\webview2`；实在不行设 `SDEMO_MEETING_DISABLE_GPU=1` |
 
-### P3 · 知识库投影（1 周）✅ 2026-11-16 完成（含真实 KB 联调）
+### P3 · 知识库投影（1 周）✅ 2026-12-17 完成（含真实 KB 联调）
 
 | 任务 | 验收 | 状态 |
 | --- | --- | --- |
-| 「确认并归档」流程 | 结论 + 转写一起进 KB | ✅ 头部「归档到知识库」：一次 `ingest` 直接带 `retention=durable`（含转写） |
-| 投影状态可见 | 列表行 / 详情 / 同步条三处一致 | 🟡 详情页有状态 pill（未归档 / 投影中 / 已归档 / 归档失败）；列表行徽章未做 |
+| 「确认并归档」流程 | 结论 + 转写一起进 KB | ✅ 头部「归档到知识库」：一次 `ingest` 直接带 `retention=durable`（含转写）；UI 不再调 promote |
+| 投影状态可见 | 列表行 / 详情 / 同步条三处一致 | ✅ 列表行 KB 徽章（已归档 · vN / 投影中 / 归档失败）、详情页状态 pill、归档按钮 |
 | outbox 与 `/v1/ingest` | KB 离线不阻塞会议 | ✅ 失败只记 `Failed` + 次数，启动时补投（次数 <5）；KB 不在时给可照做的提示 |
 | 真实联调 | 文档真的进 KB | ✅ 已装 sdemo.kb（18110），`/v1/docs` 能看到文档；16 块、`retention=durable`、`ownerApp=sdemo.meeting` |
+| 议题引用登记 | `/v1/refs` 登记/撤销 | ✅ `KbRefSyncLoop`：带版本 `sdemo.kb/doc/...@vN` 登记，改/删 refs 或议题后撤销；`TopicsChanged` 立即触发 + 30s 兜底；KB 不在静默跳过 |
 
 **落地细节**
 
@@ -181,8 +185,8 @@ SDemo.Meeting.exe
 
 **没做**
 
-- 列表行的 KB 徽章；`/v1/refs` 登记（议题 refs 目前只是写进正文，没登记成引用）；
-- KB 侧 `kb_block.origin`（从 KB 跳回会议原文）需要先提契约。
+- KB 侧 `kb_block.origin`（从 KB 跳回会议原文）需要先提跨产品契约；
+- 议题 refs 目前只在 KB 文档正文中带出；指向 Planner 等非 KB 的 `refs` 不登记到 KB 的 `/v1/refs`（契约只覆盖 KB 文档引用）。
 ### P4 · 分析链路（1 周）✅ 2026-11-16 完成（含真实联调）
 
 | 任务 | 验收 | 状态 |
@@ -249,3 +253,4 @@ status   → done
 | 2026-11-16 | **P4 Meeting 侧完成**：分析队列 + 4 个 MCP 工具 + 界面状态轮询；Agent 侧 map-reduce 驱动未做 |
 | 2026-11-16 | **P3 写入链路完成**：会议 → KB 的 ingest/promote、幂等键、离线补投、状态 pill；KB 未装时实机验证了失败提示 |
 | 2026-11-16 | **P2 主体完成**：三栏 + 右栏检视（议题/决议/候选/审计）+ 段落「标为决议/候选」带 anchor + 确认决议；踩了 `OnParametersSet` 重入导致渲染器静默死亡的坑，加了错误边界与页面探查日志 |
+| 2026-12-17 | **剩余项收尾**：P1-4 录音小组件；P2 议题改名/refs 编辑/plannerRef 回填；P3 列表行 KB 徽章 + 议题 `/v1/refs` 登记（`KbRefSyncLoop`）；修归档 UI 仍调 `PromoteAsync` 的旧路径；测试 137 通过 / 1 跳过 |

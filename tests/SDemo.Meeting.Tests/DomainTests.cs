@@ -66,6 +66,44 @@ public sealed class DomainTests : IDisposable
         Assert.Null(_db.Session.GetTopic(topic.Id));
     }
 
+    [Fact]
+    public void 改议题标题与引用并支持清空引用()
+    {
+        var topic = _domain.AddTopic(_meeting.Id, "旧标题", refs: new[] { "sdemo.kb/doc/01H9@v7" });
+
+        var renamed = _domain.UpdateTopic(topic.Id, title: "新标题", refs: new[] { "sdemo.kb/doc/02H9@v3" });
+        Assert.Equal("新标题", renamed.Title);
+        Assert.Equal(new[] { "sdemo.kb/doc/02H9@v3" }, renamed.Refs);
+
+        var cleared = _domain.UpdateTopic(topic.Id, refs: Array.Empty<string>());
+        Assert.Equal("新标题", cleared.Title);
+        Assert.Empty(cleared.Refs);
+    }
+
+    [Fact]
+    public void 改议题引用同样只接受应用_URI()
+    {
+        var topic = _domain.AddTopic(_meeting.Id, "议题");
+
+        var ex = Assert.Throws<MeetingException>(() =>
+            _domain.UpdateTopic(topic.Id, refs: new[] { "C:\\某文件.docx" }));
+
+        Assert.Equal(MeetingErrorCodes.InvalidArgument, ex.Code);
+        Assert.Contains("sdemo.", ex.Message);
+    }
+
+    [Fact]
+    public void 已安排的候选可以回填或修改_plannerRef()
+    {
+        var action = _domain.AddAction(_meeting.Id, "写验收标准");
+        _domain.MarkAction(action.Id, ActionStatus.Intaken, "sdemo.planner/todo/old");
+
+        var updated = _domain.MarkAction(action.Id, ActionStatus.Intaken, "sdemo.planner/todo/new");
+
+        Assert.Equal(ActionStatus.Intaken, updated.Status);
+        Assert.Equal("sdemo.planner/todo/new", updated.PlannerRef);
+    }
+
     // ── 决议 ────────────────────────────────────────────────────────────
 
     [Fact]

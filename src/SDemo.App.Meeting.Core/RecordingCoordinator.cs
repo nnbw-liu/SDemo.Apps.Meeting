@@ -126,6 +126,7 @@ public sealed class RecordingCoordinator : IRecorderController, IDisposable
 
         if (capture is null || meetingId is null) return Snapshot;
 
+        var elapsed = Snapshot.Elapsed;
         _ticker?.Dispose();
         _ticker = null;
 
@@ -158,7 +159,7 @@ public sealed class RecordingCoordinator : IRecorderController, IDisposable
         }
 
         Publish(new RecordingSnapshot(RecordingPhase.Transcribing, meetingId, title,
-            Progress: 0, Tracks: tracks, Message: "转写中…"));
+            Elapsed: elapsed, Progress: 0, Tracks: tracks, Message: "转写中…"));
 
         _runCts = new CancellationTokenSource();
         var progress = new Progress<AsrProgress>(p =>

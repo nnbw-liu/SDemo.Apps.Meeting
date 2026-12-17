@@ -36,16 +36,44 @@
         <ul class="rail-topics">
             @foreach (var topic in Domain.Topics)
             {
-                <li class="rail-topic @(topic.Id == SelectedTopicId ? "is-active" : "")" @key="topic.Id">
-                    <button class="rail-topic-title" @onclick="() => SelectTopicAsync(topic.Id)">
-                        <span class="rail-ord">@(topic.Ordinal + 1)</span>
-                        @topic.Title
-                    </button>
-                    @if (topic.Refs.Count > 0)
+                <li class="rail-topic-wrap" @key="topic.Id">
+                    @if (_editingTopicId == topic.Id)
                     {
-                        <span class="rail-ref">refs @topic.Refs.Count</span>
+                        <div class="rail-edit">
+                            <input class="mtg-input mtg-input-sm" placeholder="议题标题" @bind="_editTitle" />
+                            <textarea class="mtg-input mtg-input-sm rail-refs-input" rows="2"
+                                      placeholder="引用 URI（每行一个，如 sdemo.kb/doc/...@@v7）"
+                                      @bind="_editRefs"></textarea>
+                            <div class="rail-edit-actions">
+                                <button class="rail-mini rail-mini-ok" @onclick="SaveTopicEditAsync">保存</button>
+                                <button class="rail-mini" @onclick="CancelTopicEdit">取消</button>
+                            </div>
+                        </div>
                     }
-                    <button class="rail-mini rail-mini-danger" title="删除议题" @onclick="() => RemoveTopicAsync(topic.Id)">✕</button>
+                    else
+                    {
+                        <div class="rail-topic @(topic.Id == SelectedTopicId ? "is-active" : "")">
+                            <button class="rail-topic-title" @onclick="() => SelectTopicAsync(topic.Id)">
+                                <span class="rail-ord">@(topic.Ordinal + 1)</span>
+                                @topic.Title
+                            </button>
+                            @if (topic.Refs.Count > 0)
+                            {
+                                <span class="rail-ref">refs @topic.Refs.Count</span>
+                            }
+                            <button class="rail-mini" title="改名 / 编辑引用" @onclick="() => BeginTopicEdit(topic)">✎</button>
+                            <button class="rail-mini rail-mini-danger" title="删除议题" @onclick="() => RemoveTopicAsync(topic.Id)">✕</button>
+                        </div>
+                        @if (topic.Refs.Count > 0)
+                        {
+                            <div class="rail-topic-refs">
+                                @foreach (var reference in topic.Refs)
+                                {
+                                    <span class="rail-ref-uri" title="@reference">@reference</span>
+                                }
+                            </div>
+                        }
+                    }
                 </li>
             }
         </ul>
@@ -113,12 +141,35 @@
                         @if (action.Status == ActionStatus.Candidate)
                         {
                             <button class="rail-mini" @onclick="() => RejectAsync(action.Id)">不做</button>
+                            <button class="rail-mini rail-mini-ok" title="填入 plannerRef 并标为已安排"
+                                    @onclick="() => BeginIntake(action)">已安排</button>
+                        }
+                        @if (action.Status == ActionStatus.Intaken)
+                        {
+                            <button class="rail-mini" title="修改或回填 plannerRef"
+                                    @onclick="() => BeginIntake(action)">改引用</button>
                         }
                     </div>
                     <p class="rail-text">@action.Text</p>
                     @if (action.Owner is { Length: > 0 })
                     {
                         <span class="rail-meta">@action.Owner</span>
+                    }
+                    @if (action.PlannerRef is { Length: > 0 })
+                    {
+                        <div class="rail-meta rail-ref-uri" title="@action.PlannerRef">planner: @action.PlannerRef</div>
+                    }
+                    @if (_intakingActionId == action.Id)
+                    {
+                        <div class="rail-edit rail-edit-inline">
+                            <input class="mtg-input mtg-input-sm rail-ref-input"
+                                   placeholder="sdemo.planner/todo/..."
+                                   @bind="_plannerRefInput" />
+                            <div class="rail-edit-actions">
+                                <button class="rail-mini rail-mini-ok" @onclick="() => SaveIntakeAsync(action.Id)">回写</button>
+                                <button class="rail-mini" @onclick="CancelIntake">取消</button>
+                            </div>
+                        </div>
                     }
                 </li>
             }
@@ -164,8 +215,79 @@
     private bool _adding;
     private string _newTopic = string.Empty;
     private string? _message;
+    private string? _editingTopicId;
+    private string _editTitle = string.Empty;
+    private string _editRefs = string.Empty;
+    private string? _intakingActionId;
+    private string _plannerRefInput = string.Empty;
 
     private Task SelectTopicAsync(string topicId) => OnSelectTopic.InvokeAsync(topicId);
+
+    private void BeginTopicEdit(TopicRecord topic)
+    {
+        _editingTopicId = topic.Id;
+        _editTitle = topic.Title;
+        _editRefs = string.Join(Environment.NewLine, topic.Refs);
+        _message = null;
+    }
+
+    private void CancelTopicEdit()
+    {
+        _editingTopicId = null;
+        _editTitle = string.Empty;
+        _editRefs = string.Empty;
+    }
+
+    private async Task SaveTopicEditAsync()
+    {
+        if (_editingTopicId is not { } topicId) return;
+
+        try
+        {
+            var updated = DomainService.UpdateTopic(topicId, title: _editTitle, refs: ParseRefs(_editRefs));
+            AuditLog.Write("ui", "update", "topic", topicId, MeetingId, actor: AuditActor.User);
+            _editingTopicId = null;
+            _message = $"议题已更新：{updated.Title}（refs {updated.Refs.Count}）";
+            await OnSelectTopic.InvokeAsync(topicId);
+            await OnMutated.InvokeAsync();
+        }
+        catch (MeetingException ex)
+        {
+            _message = ex.Message;
+        }
+    }
+
+    private void BeginIntake(ActionRecord action)
+    {
+        _intakingActionId = action.Id;
+        _plannerRefInput = action.PlannerRef ?? string.Empty;
+        _message = null;
+    }
+
+    private void CancelIntake()
+    {
+        _intakingActionId = null;
+        _plannerRefInput = string.Empty;
+    }
+
+    private async Task SaveIntakeAsync(string actionId)
+    {
+        try
+        {
+            var updated = DomainService.MarkAction(actionId, ActionStatus.Intaken, _plannerRefInput);
+            AuditLog.Write("ui", "intaken", "action", actionId, MeetingId, actor: AuditActor.User);
+            _intakingActionId = null;
+            _message = $"候选已标为已安排（{updated.PlannerRef}）";
+            await OnMutated.InvokeAsync();
+        }
+        catch (MeetingException ex)
+        {
+            _message = ex.Message;
+        }
+    }
+
+    private static IReadOnlyList<string> ParseRefs(string raw) =>
+        raw.Split(new[] { '\r', '\n', ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private async Task AddTopicAsync()
     {
@@ -193,6 +315,7 @@
         {
             DomainService.RemoveTopic(topicId);
             AuditLog.Write("ui", "delete", "topic", topicId, MeetingId, actor: AuditActor.User);
+            if (_editingTopicId == topicId) CancelTopicEdit();
             _message = "议题已删除（决议与候选保留）";
             await OnMutated.InvokeAsync();
         }
@@ -223,6 +346,7 @@
         {
             DomainService.MarkAction(actionId, ActionStatus.Rejected);
             AuditLog.Write("ui", "reject", "action", actionId, MeetingId, actor: AuditActor.User);
+            if (_intakingActionId == actionId) CancelIntake();
             _message = "候选已标为不做";
             await OnMutated.InvokeAsync();
         }
