@@ -254,3 +254,4 @@ status   → done
 | 2026-11-16 | **P3 写入链路完成**：会议 → KB 的 ingest/promote、幂等键、离线补投、状态 pill；KB 未装时实机验证了失败提示 |
 | 2026-11-16 | **P2 主体完成**：三栏 + 右栏检视（议题/决议/候选/审计）+ 段落「标为决议/候选」带 anchor + 确认决议；踩了 `OnParametersSet` 重入导致渲染器静默死亡的坑，加了错误边界与页面探查日志 |
 | 2026-12-17 | **剩余项收尾**：P1-4 录音小组件；P2 议题改名/refs 编辑/plannerRef 回填；P3 列表行 KB 徽章 + 议题 `/v1/refs` 登记（`KbRefSyncLoop`）；修归档 UI 仍调 `PromoteAsync` 的旧路径；测试 137 通过 / 1 跳过 |
+| 2026-12-17 | **Qwen3-ASR 0.6B 接入**：`Qwen3AsrProvider`（本机 llama-server + mmproj）进入引擎目录，CLI `--engine qwen3-asr`、doctor 与界面录音默认优先；自动发现 LM Studio 的模型文件/CPU 后端，真实样本 27.1 秒端到端 8.61 秒；测试 139 通过 / 1 跳过 |

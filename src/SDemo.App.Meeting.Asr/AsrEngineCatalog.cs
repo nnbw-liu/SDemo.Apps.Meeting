@@ -6,10 +6,11 @@ namespace SDemo.App.Meeting.Asr;
 public static class AsrEngineCatalog
 {
     public const string Whisper = WhisperCppProvider.EngineId;
+    public const string Qwen3Asr = Qwen3AsrProvider.EngineId;
     public const string ChatAudio = ChatAudioProvider.EngineId;
     public const string DeepSeekTools = DeepSeekToolsProvider.EngineId;
 
-    public static IReadOnlyList<string> EngineIds { get; } = new[] { Whisper, ChatAudio, DeepSeekTools };
+    public static IReadOnlyList<string> EngineIds { get; } = new[] { Whisper, Qwen3Asr, ChatAudio, DeepSeekTools };
 
     public static IAsrProvider Create(
         string engineId,
@@ -18,12 +19,17 @@ public static class AsrEngineCatalog
         string? chatAudioModel = null,
         string? whisperModelFile = null,
         string? apiKey = null,
-        bool allowRemote = false)
+        bool allowRemote = false,
+        string? qwenModelDir = null,
+        string? llamaServerPath = null)
     {
         return engineId?.ToLowerInvariant() switch
         {
             Whisper or "whisper" or "whispercpp" =>
                 new WhisperCppProvider(catalog, whisperModelFile),
+
+            Qwen3Asr or "qwen3" or "qwen3-asr-0.6b" =>
+                new Qwen3AsrProvider(qwenModelDir, llamaServerPath),
 
             ChatAudio or "chat_audio" or "chat-audio" =>
                 new ChatAudioProvider(

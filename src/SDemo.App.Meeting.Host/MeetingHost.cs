@@ -46,14 +46,34 @@ internal sealed class MeetingHost : IDisposable
         Meetings,
         Session,
         new DualTrackCaptureFactory(Path.Combine(MeetingConstants.ResolveDataDir(), MeetingConstants.RecordingsDirName)),
-        CreateWhisperProvider,
+        CreateRecordingProvider,
         Path.Combine(MeetingConstants.ResolveDataDir(), MeetingConstants.RecordingsDirName));
 
     private IRecorderController? _recorder;
 
-    /// <summary>界面录音用的默认引擎：whisper（带内存降档）。模型没就绪时给一句能照做的话。</summary>
-    private IAsrProvider CreateWhisperProvider()
+    /// <summary>
+    /// 界面录音的引擎：优先 Qwen3-ASR（若本机已发现模型 + llama-server，速度/准确率更好），
+    /// 否则回落到 whisper（带内存降档）。可用 SDEMO_MEETING_ASR_ENGINE=whisper-cpp|qwen3-asr 显式指定。
+    /// </summary>
+    private IAsrProvider CreateRecordingProvider()
     {
+        var requested = Environment.GetEnvironmentVariable("SDEMO_MEETING_ASR_ENGINE");
+        var wantsWhisper = requested is { Length: > 0 }
+                           && (requested.Equals("whisper-cpp", StringComparison.OrdinalIgnoreCase)
+                               || requested.Equals("whisper", StringComparison.OrdinalIgnoreCase));
+
+        if (!wantsWhisper)
+        {
+            var qwen = new Qwen3AsrProvider();
+            var availability = qwen.Probe();
+            if (availability.Available) return qwen;
+            qwen.Dispose();
+
+            if (requested is { Length: > 0 })
+                throw new MeetingException(MeetingErrorCodes.AsrUnavailable,
+                    $"qwen3-asr 不可用：{availability.Reason} {availability.Detail}");
+        }
+
         var store = ModelCatalog.Store;
         if (!store.List().Any(m => m.Status == ModelStatus.Ready))
         {

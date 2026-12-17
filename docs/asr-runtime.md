@@ -1,7 +1,7 @@
 # sdemo.meeting · ASR 运行时
 
-> 状态：**设计稿 v0.4（2026-11-16）· 阶段 C 已在 CPU 上证通**
-> 修订：v0.2 推翻主次（whisper 主力 / Qwen3 升级档）；v0.3 修正接入形态（多模态 chat）；**v0.4 填入真机实测数，升级档默认定为 0.6B**（§7）。
+> 状态：**设计稿 v0.5（2026-12-17）· 阶段 C 已在 CPU 上证通，Qwen3-ASR 0.6B 本地托管已接入**
+> 修订：v0.2 推翻主次（whisper 主力 / Qwen3 升级档）；v0.3 修正接入形态（多模态 chat）；**v0.4 填入真机实测数，升级档默认定为 0.6B**（§7）；**v0.5 落地 `Qwen3AsrProvider`（托管 llama-server + mmproj）**。
 > 范围：本地转写引擎、引擎升级、模型分发、分段与时间戳、性能档位、失败降级
 > 关联：[asr-relay 契约](../../../docs/contracts/asr-relay.md)（云端中继，本版不启用）· [meeting-design.md](meeting-design.md) §5 · [requirements.md](requirements.md) MT-03 / MT-04 / MT-05
 > 一句话：**whisper 保证"每场都能转完"，Qwen3 负责"转不准的那几段"。**
@@ -223,6 +223,16 @@ Qwen3-ASR 单模型带语种识别、并且支持极长音频（官方推理框�
 
 **边界（重要）**：云端端点需要 Key，按 §4.5 的判据它属于"有凭证"→ **产品化路径必须走 Agent 中继**（[asr-relay](../../../docs/contracts/asr-relay.md) 的 `apiShape = deepseek-asr`）。
 当前 Meeting CLI 里的 `deepseek-tools` 引擎是**开发/验证通路**：Key 只从 `SDEMO_ASR_API_KEY` 或命令行参数读，不落库、不进日志、不进仓；每次运行都会打印"音频将上传"的警告。
+
+### 4.7 Qwen3-ASR 0.6B 接入落地（2026-12-17）
+
+`Asr/Qwen3AsrProvider`（引擎 id `qwen3-asr`）把 §4.4 的推荐形态 ② 落地：
+
+- **托管形态**：Meeting 在需要转写时拉起本机 `llama-server.exe -m Qwen3-ASR-0.6B-Q8_0.gguf --mmproj mmproj-Qwen3-ASR-0.6B-Q8_0.gguf --host 127.0.0.1 --port <空闲端口> --alias qwen3-asr --jinja -ngl 0 -c 8192 --no-webui`；健康检查 `/health` 通过后，HTTP 请求/解析直接复用 `ChatAudioProvider`（`input_audio` 形状）。
+- **能力声明**：`NeedsVad = true`（走 VAD 20–60 秒分段，段边界即时间戳），语言 `zh/en/ja/auto`，端点 `HttpLoopback`；`Probe()` 检查两份 GGUF 与 `llama-server.exe` 是否就位，不启动进程。
+- **路径发现**：显式 `--qwen-dir` / `--llama-server` > `SDEMO_QWEN3_MODEL_DIR` / `SDEMO_LLAMA_SERVER` > 数据目录 `models\` 与 `%USERPROFILE%\.lmstudio\models\ggml-org\Qwen3-ASR-0.6B-GGUF`；`llama-server.exe` 依次找程序目录、`tools\llama-server`，再回退到 LM Studio 的 CPU/AVX2 后端（只借用可执行文件，**不调用 LM Studio 的 HTTP 服务**）。
+- **使用入口**：CLI `meeting transcribe --engine qwen3-asr`；`meeting doctor` 显示该引擎可用性；界面录音在 `qwen3-asr` 可用时默认优先（`SDEMO_MEETING_ASR_ENGINE=whisper-cpp` 可强制回 whisper）。
+- **实测**：27.1 秒中文样本端到端 8.61 秒（含 llama-server 冷启动），1 段 102 字，run 记为 `qwen3-asr/qwen3-asr-0.6b`；新单测覆盖路径发现与缺文件提示。阶段 D 的逐段重解/建议卡仍未做（全量整场转写已可用）。
 
 ---
 
@@ -492,7 +502,7 @@ SDemo.App.Meeting.Viewer WPF + BlazorWebView：组件在进程内跑，DI 直给
 | --- | --- | --- |
 | C1 | llama.cpp server + `ggml-org/Qwen3-ASR-0.6B-GGUF:Q8_0` 跑通 | ✅ **2026-11-16 完成**：中文 27 秒整段零错误 |
 | C2 | `Qwen3-ASR-1.7B-GGUF` 与 Ollama 社区包对照 | ⬜ 未做（1.7B 未下载；Ollama 未安装） |
-| C3 | `ChatAudioAsrProvider`：loopback + 固定提示 + 解析器 | ✅ 解析器完成（`asr-spike parse --self-test` 9/9）；provider 未落地 |
+| C3 | `ChatAudioAsrProvider`：loopback + 固定提示 + 解析器 | ✅ 解析器完成（`asr-spike parse --self-test` 9/9）；**2026-12-17 `Qwen3AsrProvider` 已落地**（托管 llama-server + mmproj，复用 `ChatAudioProvider` 请求/解析） |
 | C4 | 段落级重解可行性：只喂 30–60 秒片段 | ✅ **通过**：27 秒 5.48 s（首次），阈值是 ≤ 15 s |
 | C5 | 填 §7 真数 + 给 go/no-go | ⚠️ 0.6B/CPU 已填；1.7B、GPU、whisper 三行仍是估算 |
 

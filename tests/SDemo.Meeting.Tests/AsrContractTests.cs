@@ -189,4 +189,61 @@ public sealed class AsrContractTests
         Assert.Equal(MeetingErrorCodes.InvalidArgument, ex.Code);
         Assert.Contains("whisper-cpp", ex.Message);
     }
+
+    [Fact]
+    public void qwen3_模型与_llama_server_都在时可用()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "meeting-tests", "qwen-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var model = Path.Combine(dir, Qwen3AsrProvider.MainFileName);
+            var mmproj = Path.Combine(dir, Qwen3AsrProvider.MmprojFileName);
+            var server = Path.Combine(dir, "llama-server.exe");
+            File.WriteAllBytes(model, new byte[10]);
+            File.WriteAllBytes(mmproj, new byte[6]);
+            File.WriteAllBytes(server, new byte[2]);
+
+            using var provider = new Qwen3AsrProvider(dir, server);
+            var availability = provider.Probe();
+
+            Assert.True(availability.Available);
+            Assert.Equal("qwen3-asr", provider.Id);
+            Assert.True(provider.Capabilities.NeedsVad);
+            Assert.Equal(AsrEndpointKind.HttpLoopback, provider.Capabilities.Endpoint);
+            Assert.Equal(new[] { "zh", "en", "ja", "auto" }, provider.Capabilities.Languages);
+            var pack = Assert.Single(provider.Packs);
+            Assert.Equal(ModelPacks.Qwen3Asr06b, pack.Id);
+            Assert.Equal(16, pack.Bytes);
+
+            using var viaCatalog = AsrEngineCatalog.Create(
+                "qwen3-asr", new MeetingModelCatalog(dir), qwenModelDir: dir, llamaServerPath: server);
+            Assert.Equal("qwen3-asr", viaCatalog.Id);
+            Assert.True(viaCatalog.Probe().Available);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void qwen3_缺少模型或_server_时明确报不可用()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "meeting-tests", "qwen-missing-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var provider = new Qwen3AsrProvider(dir, Path.Combine(dir, "no-server.exe"));
+
+            var availability = provider.Probe();
+
+            Assert.False(availability.Available);
+            Assert.Contains("Qwen3-ASR", availability.Reason);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }

@@ -25,7 +25,7 @@ A5 双路采集代码完成，但本机被 Windows 麦克风隐私拒绝（0x800
 | `Contracts` | 枚举 / DTO / `IAsrProvider` 能力契约 / 错误码 / UUIDv7 / WAV 头解析 |
 | `Storage` | schema v5：`mtg_meeting` / `mtg_audio_asset` / `mtg_transcript_run` / `mtg_segment` / `mtg_meta` + `mtg_topic` / `mtg_decision` / `mtg_action` + `mtg_audit` + `mtg_projection` + `mtg_analysis` |
 | `Core` | `MeetingService`、`TranscriptionRunner`、`TranscriptQuality`、`MeetingDomainService`（议题变化事件）、`MeetingAuditLog`、`MeetingQuery`、`TranscriptEditor`、`RecordingCoordinator`、`KbProjectionService`（KB 投影）、`KbConnection`/`HttpKbTransport`、`KbRefSyncService`/`KbRefSyncLoop`（议题引用登记）、`AnalysisQueueService`（分析队列） |
-| `Asr` | `WhisperCppProvider`（Whisper.net 1.8.1）、`ChatAudioProvider`（回环/云端 chat）、`DeepSeekToolsProvider`（`/v1/tools/asr`）、模型目录 |
+| `Asr` | `WhisperCppProvider`（Whisper.net 1.8.1）、`Qwen3AsrProvider`（本机 llama-server + Qwen3-ASR GGUF/mmproj）、`ChatAudioProvider`（回环/云端 chat）、`DeepSeekToolsProvider`（`/v1/tools/asr`）、模型目录 |
 | `Audio` | `DualTrackRecorder`（WASAPI 麦克风 + 环回，带启动超时看门狗）、`WavDownmixer` |
 | `Mcp` | `MeetingMcpServer`（JSON-RPC：initialize / ping / tools/list / tools/call）+ 8 个只读 + 9 个写工具（议题/决议/候选的增改确认 + 分析队列的 request/claim/finish），写工具 risk=medium、approval=once、每次调用落 `mtg_audit` |
 | `Web` | `MainShell.razor`（错误边界）、`MeetingResult.razor`（三栏 + 列表 KB 徽章）、`DomainPanel.razor`（议题/改名/refs/决议/候选/plannerRef/审计）、`RecordPanel.razor`（录音卡） |
@@ -71,6 +71,13 @@ src\SDemo.App.Meeting.Host\bin\Release\net10.0-windows10.0.19041.0\SDemo.Meeting
 
 # MCP 服务（给 DesktopAgent 用）
 src\SDemo.App.Meeting.Host\bin\Release\net10.0-windows10.0.19041.0\SDemo.Meeting.exe serve --port 18080 --show-token
+
+# Qwen3-ASR（自动发现 LM Studio 里的 GGUF/mmproj 与 llama-server；也可显式指定）
+src\SDemo.App.Meeting.Host\bin\Release\net10.0-windows10.0.19041.0\SDemo.Meeting.exe doctor
+src\SDemo.App.Meeting.Host\bin\Release\net10.0-windows10.0.19041.0\SDemo.Meeting.exe transcribe `
+  --meeting <id> --engine qwen3-asr --lang zh `
+  --qwen-dir "C:\Users\<你>\.lmstudio\models\ggml-org\Qwen3-ASR-0.6B-GGUF" `
+  --llama-server "C:\Users\<你>\.lmstudio\extensions\backends\llama.cpp-win-x86_64-avx2-2.28.2\llama-server.exe"
 ```
 
 ## 铁律
@@ -90,6 +97,8 @@ src\SDemo.App.Meeting.Host\bin\Release\net10.0-windows10.0.19041.0\SDemo.Meeting
 - **权重两条来源**：安装包用 `tools/pack-models.ps1` 打（校验 sha256 后写 `models.json`）；用户侧走 `meeting models --import <文件> [--id <packId>]`。新增模型只改 `Contracts/ModelPacks.cs` + `pack-models.ps1` 两张表，两处必须一致。
 - **别自己手写 whisper 的 P/Invoke 结构体**：`whisper_full_default_params` 按值返回 struct，用 `IntPtr` 接会直接 `0xC0000005`。用 Whisper.net（同一份 ggml-org 原生库）。
 - **WASAPI 采集会挂死**：无麦克风权限 / 虚拟声卡会返回 `0x80070005`，老的 `waveInOpen` 甚至直接阻塞。`DualTrackRecorder` 用看门狗（启动 10 s、首包 5 s）保证快速失败，别退回同步调用。
+- **Qwen3-ASR 接入不要走 LM Studio 的 HTTP 服务**：它会把音频静默丢弃（200 + 空转写）。正确形态是 Meeting 拉起本机 `llama-server.exe -m Qwen3-ASR-0.6B-Q8_0.gguf --mmproj mmproj-...gguf`，由 `Qwen3AsrProvider` 复用 `ChatAudioProvider` 的 `input_audio` 请求与解析。路径解析：显式 `--qwen-dir`/`--llama-server` > `SDEMO_QWEN3_MODEL_DIR`/`SDEMO_LLAMA_SERVER` > 数据目录 `models\` / LM Studio 缓存与后端自动发现；`--jinja`/`-c 8192`/`-ngl 0` 是实测可用参数。
+- **界面录音默认优先 Qwen3-ASR**（模型和 llama-server 都发现时），否则回落 whisper；`SDEMO_MEETING_ASR_ENGINE=whisper-cpp` 可强制回 whisper。
 - **云端 ASR 的口径要以实测为准**：DeepSeek 的 `/v1/chat/completions` **不收音频**（`deepseek-flash` 的 `input_modalities` 只有 text/image，`input_audio` 会 422）；能用的是独立端点 `POST /v1/tools/asr`（multipart，≤8 MB / ≤120 秒，无时间戳）。
 - **Key 只走环境变量或命令行参数**（`SDEMO_ASR_API_KEY`），不落库、不进日志、不进仓；云端调用必须 `--allow-remote` 且每次打印"音频将上传"。产品化路径是 Agent 中继，不是 Meeting 直连。
 - **VAD 必须打包窗口**：能量 VAD 会在每个自然停顿处断开，81 秒音频切出 27 段 = 27 次模型调用。`VadSegmenter` 的 `MaxPackGapMs`（默认 4 秒）负责把短停顿并回一个窗口，别删。

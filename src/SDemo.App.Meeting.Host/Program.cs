@@ -343,7 +343,8 @@ public static class Program
         return isWhisper
             ? AsrEngineCatalog.CreateWhisperWithFallback(app.ModelCatalog, o.Str("whisper-model"))
             : AsrEngineCatalog.Create(engineId, app.ModelCatalog, o.Str("base-url"), o.Str("model"),
-                o.Str("whisper-model"), apiKey, o.Flag("allow-remote"));
+                o.Str("whisper-model"), apiKey, o.Flag("allow-remote"),
+                o.Str("qwen-dir"), o.Str("llama-server"));
     }
 
     private static TranscriptionOptions BuildOptions(Options o, string? language) =>        new(
@@ -493,7 +494,8 @@ public static class Program
 
             using var provider = AsrEngineCatalog.Create(engineId, app.ModelCatalog);
             var a = provider.Probe();
-            Console.WriteLine($"引擎 {engineId,-14} : {(a.Available ? "可用" : "不可用")} {a.Reason} {a.Detail}");
+            var detail = string.IsNullOrWhiteSpace(a.Detail) ? "" : $"（{a.Detail}）";
+            Console.WriteLine($"引擎 {engineId,-14} : {(a.Available ? "可用" : "不可用")} {a.Reason}{detail}");
             Console.WriteLine($"     能力        : 时间戳={provider.Capabilities.Timestamps} 端点={provider.Capabilities.Endpoint} anchor={provider.Capabilities.Anchor}");
         }
 
@@ -617,8 +619,10 @@ public static class Program
         用法：
           meeting record      --title "周会" [--seconds 30] [--no-loopback] [--kind weekly]
           meeting import      --audio <wav> [--title "..."] [--transcribe]
-          meeting transcribe  --meeting <id> [--engine whisper-cpp|chat-audio|deepseek-tools] [--lang zh] [--audio <wav>]
+          meeting transcribe  --meeting <id> [--engine whisper-cpp|qwen3-asr|chat-audio|deepseek-tools] [--lang zh] [--audio <wav>]
                               分段：--hotwords "SDemo,Qwen3" --max-segment 60000 --no-vad
+                              qwen3-asr：自动发现 LM Studio 模型/llama-server，也可 --qwen-dir <目录> --llama-server <exe>
+                              （环境变量：SDEMO_QWEN3_MODEL_DIR / SDEMO_LLAMA_SERVER / SDEMO_QWEN3_NGL）
                               云端 chat ：--base-url https://... --model <id> --allow-remote [--api-key <key>]
                               云端 tools：--engine deepseek-tools --allow-remote [--api-key <key>]
                                           （Key 也可放 SDEMO_ASR_API_KEY；≤120 秒 / ≤8 MB）
