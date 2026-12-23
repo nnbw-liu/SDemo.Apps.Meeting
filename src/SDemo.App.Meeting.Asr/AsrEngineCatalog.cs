@@ -9,8 +9,9 @@ public static class AsrEngineCatalog
     public const string Qwen3Asr = Qwen3AsrProvider.EngineId;
     public const string ChatAudio = ChatAudioProvider.EngineId;
     public const string DeepSeekTools = DeepSeekToolsProvider.EngineId;
+    public const string ModelHost = ModelHostAsrProvider.EngineId;
 
-    public static IReadOnlyList<string> EngineIds { get; } = new[] { Whisper, Qwen3Asr, ChatAudio, DeepSeekTools };
+    public static IReadOnlyList<string> EngineIds { get; } = new[] { Whisper, Qwen3Asr, ChatAudio, DeepSeekTools, ModelHost };
 
     public static IAsrProvider Create(
         string engineId,
@@ -41,6 +42,8 @@ public static class AsrEngineCatalog
 
             DeepSeekTools or "deepseek" or "deepseek-asr" =>
                 new DeepSeekToolsProvider(chatAudioBaseUrl, apiKey, allowRemote),
+
+            ModelHost => new ModelHostAsrProvider(chatAudioModel),
 
             _ => throw MeetingException.Invalid($"未知引擎：{engineId}（可用：{string.Join(", ", EngineIds)}）"),
         };

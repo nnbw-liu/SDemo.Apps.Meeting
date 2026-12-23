@@ -8,7 +8,7 @@
 
 ## 现状（2026-12-23）
 
-✅ **ModelHost 转写接入 + 实时边说边转**：`ModelHostAsrProvider`（读 ModelHost 运行期文件 + `sdemo.meeting` token）优先走 `/v1/audio/transcriptions` 整场落库；录音期间 `DualTrackRecorder` 麦克风轨通过 `Pcm16kTap` 实时吐 16k 单声道 PCM，`RecordingCoordinator` 走 `/v1/ext/asr/stream` NDJSON，同句 `partial` 整句替换 + `stableText`，`final` 定稿，`RecordPanel` 实时显示（实时状态在快照 `LiveText/LiveSegments`）。ModelHost 不可用时回落既有 Qwen3-ASR/whisper；`SDEMO_MEETING_ASR_ENGINE=modelhost` 可强制。
+✅ **ModelHost 转写接入 + 实时边说边转**：`ModelHostAsrProvider`（读 ModelHost 运行期文件 + `sdemo.meeting` token）优先走 `/v1/audio/transcriptions` 整场落库，超过阈值（默认 120 秒，`SDEMO_MODELHOST_ASR_JOB_THRESHOLD_SECONDS` 可调）自动改走 `/v1/ext/jobs` 异步任务并轮询进度/取消（`AsrEngineCatalog` 也可用 `--engine modelhost`）；录音期间 `DualTrackRecorder` 麦克风轨通过 `Pcm16kTap` 实时吐 16k 单声道 PCM，`RecordingCoordinator` 走 `/v1/ext/asr/stream` NDJSON，同句 `partial` 整句替换 + `stableText`，`final` 定稿，`RecordPanel` 实时显示（实时状态在快照 `LiveText/LiveSegments`）。ModelHost 不可用时回落既有 Qwen3-ASR/whisper；`SDEMO_MEETING_ASR_ENGINE=modelhost` 可强制。
 
 ✅ **阶段 A 已落地**：8 个工程 + `SDemo.Meeting.slnf`，`import → transcribe → list/show` 端到端跑通。
 ✅ **阶段 B 全部完成（B1–B7）**：VAD 分段（含窗口打包）、增量落库/取消/续转、模型库（打包 + 导入 + 校验 + 清理）、低配档自动回落、hotwords、语言 hint + 质检告警、转写结果页（WPF + BlazorWebView）。

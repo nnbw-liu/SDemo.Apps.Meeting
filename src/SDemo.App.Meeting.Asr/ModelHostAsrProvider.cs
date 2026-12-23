@@ -17,6 +17,8 @@ public sealed class ModelHostAsrProvider : IStreamingAsrProvider
     public const string EngineId = "modelhost";
     public const string ModelEnvVar = "SDEMO_MODELHOST_ASR_MODEL";
     public const string RuntimeEnvVar = "SDEMO_MODELHOST_RUNTIME_FILE";
+    public const string JobThresholdEnvVar = "SDEMO_MODELHOST_ASR_JOB_THRESHOLD_SECONDS";
+    private const int DefaultJobThresholdSeconds = 120;
 
     private readonly HttpClient _http;
     private readonly string _model;
@@ -144,6 +146,14 @@ public sealed class ModelHostAsrProvider : IStreamingAsrProvider
         if (!WavFormatReader.TryRead(job.AudioPath, out var info, out var readError) || info is null)
             throw new MeetingException(MeetingErrorCodes.AudioUnreadable, $"音频无法解析：{readError}");
 
+        var threshold = int.TryParse(Environment.GetEnvironmentVariable(JobThresholdEnvVar), out var configured) && configured > 0
+            ? configured
+            : DefaultJobThresholdSeconds;
+        if (info.Seconds > threshold)
+        {
+            return await TranscribeViaJobAsync(apiBase!, token!, job, info, progress, ct).ConfigureAwait(false);
+        }
+
         progress?.Report(new AsrProgress(5, TimeSpan.Zero, "uploading"));
         var bytes = await File.ReadAllBytesAsync(job.AudioPath, ct).ConfigureAwait(false);
         using var form = new MultipartFormDataContent();
@@ -192,6 +202,127 @@ public sealed class ModelHostAsrProvider : IStreamingAsrProvider
         var result = new AsrResult(EngineId, _model, TimestampPrecision.Segment, segments,
             Array.Empty<AsrWarning>(), TimeSpan.Zero);
         return result;
+    }
+
+    private async Task<AsrResult> TranscribeViaJobAsync(
+        string apiBase,
+        string token,
+        AsrJob job,
+        WavFormat info,
+        IProgress<AsrProgress>? progress,
+        CancellationToken ct)
+    {
+        progress?.Report(new AsrProgress(1, TimeSpan.Zero, "uploading"));
+        var bytes = await File.ReadAllBytesAsync(job.AudioPath, ct).ConfigureAwait(false);
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent("audio.transcription"), "kind");
+        form.Add(new StringContent(_model), "model");
+        var file = new ByteArrayContent(bytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+        form.Add(file, "file", Path.GetFileName(job.AudioPath));
+        if (!string.IsNullOrWhiteSpace(job.LanguageHint) && job.LanguageHint != "auto")
+            form.Add(new StringContent(job.LanguageHint), "language");
+        if (job.EffectiveHotwords.Count > 0)
+            form.Add(new StringContent(string.Join(" ", job.EffectiveHotwords)), "prompt");
+
+        string jobId;
+        using (var create = new HttpRequestMessage(HttpMethod.Post, apiBase + "/ext/jobs") { Content = form })
+        {
+            create.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await _http.SendAsync(create, ct).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                throw new MeetingException(MeetingErrorCodes.AsrFailed, $"ModelHost 创建异步转写失败：HTTP {(int)response.StatusCode}");
+            using var doc = JsonDocument.Parse(body);
+            jobId = doc.RootElement.GetProperty("id").GetString()
+                    ?? throw new MeetingException(MeetingErrorCodes.AsrFailed, "ModelHost 未返回任务 id");
+        }
+
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                await Task.Delay(400, ct).ConfigureAwait(false);
+                using var poll = new HttpRequestMessage(HttpMethod.Get, apiBase + "/ext/jobs/" + jobId);
+                poll.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                using var response = await _http.SendAsync(poll, ct).ConfigureAwait(false);
+                var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    throw new MeetingException(MeetingErrorCodes.AsrFailed, $"ModelHost 查询异步转写失败：HTTP {(int)response.StatusCode}");
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                var status = root.TryGetProperty("status", out var st) ? st.GetString() ?? "" : "";
+                var ratio = root.TryGetProperty("progress", out var p) && p.TryGetDouble(out var pv) ? pv : 0;
+                progress?.Report(new AsrProgress(
+                    Math.Clamp((int)(ratio * 100), 0, 99),
+                    TimeSpan.Zero,
+                    $"job {status}"));
+
+                if (status == "succeeded")
+                {
+                    if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
+                        throw new MeetingException(MeetingErrorCodes.AsrFailed, "异步转写结果为空");
+                    return ParseTranscriptionResult(result, info);
+                }
+
+                if (status == "cancelled")
+                    throw new OperationCanceledException(ct);
+                if (status == "failed")
+                {
+                    var message = root.TryGetProperty("error", out var err) && err.TryGetProperty("message", out var m)
+                        ? m.GetString()
+                        : "异步转写失败";
+                    throw new MeetingException(MeetingErrorCodes.AsrFailed, $"ModelHost 异步转写失败：{message}");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            await TryCancelJobAsync(apiBase, token, jobId).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task TryCancelJobAsync(string apiBase, string token, string jobId)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var cancel = new HttpRequestMessage(HttpMethod.Post, $"{apiBase}/ext/jobs/{jobId}/cancel")
+            {
+                Content = new StringContent("", Encoding.UTF8, "application/json"),
+            };
+            cancel.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var _ = await _http.SendAsync(cancel, cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 取消是尽力而为；应用侧已中止等待。
+        }
+    }
+
+    private AsrResult ParseTranscriptionResult(JsonElement root, WavFormat info)
+    {
+        var language = root.TryGetProperty("language", out var lang) && lang.ValueKind == JsonValueKind.String ? lang.GetString() : null;
+        var text = root.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "";
+        var segments = new List<AsrSegment>();
+        if (root.TryGetProperty("segments", out var segs) && segs.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var seg in segs.EnumerateArray())
+            {
+                var segText = seg.TryGetProperty("text", out var st) ? st.GetString() ?? "" : "";
+                if (segText.Length == 0) continue;
+                var start = seg.TryGetProperty("start", out var s) && s.TryGetDouble(out var sv) ? (int)Math.Round(sv * 1000) : 0;
+                var end = seg.TryGetProperty("end", out var e) && e.TryGetDouble(out var ev) ? (int)Math.Round(ev * 1000) : (int)info.DurationMs;
+                segments.Add(new AsrSegment(start, end, segText, null, language));
+            }
+        }
+
+        if (segments.Count == 0 && !string.IsNullOrWhiteSpace(text))
+            segments.Add(new AsrSegment(0, (int)info.DurationMs, text, null, language));
+        return new AsrResult(EngineId, _model, TimestampPrecision.Segment, segments,
+            Array.Empty<AsrWarning>(), TimeSpan.Zero);
     }
 
     public async Task<IAsrStream> OpenStreamAsync(AsrStreamStart start, CancellationToken ct = default)
