@@ -28,6 +28,10 @@ public sealed class RecordingCoordinator : IRecorderController, IDisposable
     private CancellationTokenSource? _runCts;
     private Timer? _ticker;
     private DateTimeOffset? _startedAt;
+    private IAsrProvider? _liveProvider;
+    private IAsrStream? _liveStream;
+    private IStreamingAudioCapture? _liveCapture;
+    private readonly List<LiveTranscriptSegment> _liveFinalSegments = new();
 
     public RecordingCoordinator(
         MeetingService meetings,
@@ -53,16 +57,16 @@ public sealed class RecordingCoordinator : IRecorderController, IDisposable
 
     public event Action<RecordingSnapshot>? Changed;
 
-    public Task<RecordingSnapshot> StartAsync(RecordingOptions options)
+    public async Task<RecordingSnapshot> StartAsync(RecordingOptions options)
     {
-        if (Snapshot.IsBusy) return Task.FromResult(Snapshot);
+        if (Snapshot.IsBusy) return Snapshot;
 
         if (!CanRecord)
         {
-            return Task.FromResult(Publish(new RecordingSnapshot(
+            return Publish(new RecordingSnapshot(
                 RecordingPhase.Failed,
                 ErrorCode: MeetingErrorCodes.NoAudioDevice,
-                Message: "本机没有可用的录音设备。检查麦克风是否接好，并在 Windows「设置 → 隐私和安全性 → 麦克风」里允许桌面应用访问。")));
+                Message: "本机没有可用的录音设备。检查麦克风是否接好，并在 Windows「设置 → 隐私和安全性 → 麦克风」里允许桌面应用访问。"));
         }
 
         var title = string.IsNullOrWhiteSpace(options.Title)
@@ -90,25 +94,166 @@ public sealed class RecordingCoordinator : IRecorderController, IDisposable
             {
                 _capture = capture;
                 _startedAt = DateTimeOffset.UtcNow;
+                _liveFinalSegments.Clear();
             }
+
+            await TryStartLiveAsync(capture, options).ConfigureAwait(false);
 
             _ticker?.Dispose();
             _ticker = new Timer(_ => Tick(), null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
 
-            return Task.FromResult(Publish(new RecordingSnapshot(
+            return Publish(new RecordingSnapshot(
                 RecordingPhase.Recording,
                 meeting.Id,
                 meeting.Title,
                 TimeSpan.Zero,
-                Message: "正在录音…")));
+                Message: "正在录音…",
+                LiveText: null,
+                LiveSegments: Array.Empty<LiveTranscriptSegment>()));
         }
         catch (Exception ex)
         {
-            return Task.FromResult(Publish(new RecordingSnapshot(
+            return Publish(new RecordingSnapshot(
                 RecordingPhase.Failed,
                 Message: DescribeRecordingFailure(ex),
-                ErrorCode: MeetingErrorCodes.NoAudioDevice)));
+                ErrorCode: MeetingErrorCodes.NoAudioDevice));
         }
+    }
+
+    private async Task TryStartLiveAsync(IAudioCapture capture, RecordingOptions options)
+    {
+        if (capture is not IStreamingAudioCapture streaming) return;
+
+        IAsrProvider? provider = null;
+        IAsrStream? stream = null;
+        try
+        {
+            provider = _providerFactory();
+            if (provider is not IStreamingAsrProvider streamingProvider)
+            {
+                provider.Dispose();
+                return;
+            }
+
+            var prompt = options.Hotwords is { Count: > 0 } ? string.Join(" ", options.Hotwords) : null;
+            stream = await streamingProvider.OpenStreamAsync(
+                new AsrStreamStart(streamingProvider.DefaultStreamModel, options.Language, prompt)).ConfigureAwait(false);
+            stream.Updated += OnLiveUpdate;
+            streaming.Pcm16kAvailable += OnPcm16kAvailable;
+            lock (_gate)
+            {
+                _liveProvider = provider;
+                _liveStream = stream;
+                _liveCapture = streaming;
+            }
+
+            provider = null;
+            stream = null;
+        }
+        catch (Exception)
+        {
+            // 实时转写不可用不阻塞录音；停录后的整文件转写仍会走。
+            try { stream?.Updated -= OnLiveUpdate; } catch { }
+            try { if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false); } catch { }
+            try { provider?.Dispose(); } catch { }
+        }
+    }
+
+    private void OnPcm16kAvailable(byte[] pcm)
+    {
+        IAsrStream? stream;
+        lock (_gate) stream = _liveStream;
+        try { stream?.PushAudio(pcm); } catch { /* 采集线程不抛 */ }
+    }
+
+    private void OnLiveUpdate(AsrStreamUpdate update)
+    {
+        RecordingSnapshot snapshot;
+        lock (_gate)
+        {
+            if (_snapshot.Phase != RecordingPhase.Recording) return;
+            if (update.Kind == "partial")
+            {
+                snapshot = _snapshot with { LiveText = update.Text };
+            }
+            else if (update.Kind == "final")
+            {
+                if (!string.IsNullOrWhiteSpace(update.Text))
+                {
+                    _liveFinalSegments.Add(new LiveTranscriptSegment(
+                        update.UtteranceId, update.StartMs, update.EndMs, update.Text.Trim(), update.Language));
+                }
+
+                snapshot = _snapshot with
+                {
+                    LiveText = null,
+                    LiveSegments = _liveFinalSegments.ToArray(),
+                };
+            }
+            else if (update.Kind == "error")
+            {
+                snapshot = _snapshot with { Message = $"实时转写暂不可用：{update.Text}" };
+            }
+            else
+            {
+                return;
+            }
+
+            _snapshot = snapshot;
+        }
+
+        Changed?.Invoke(snapshot);
+    }
+
+    private async Task FinishLiveAsync()
+    {
+        IAsrStream? stream;
+        IAsrProvider? provider;
+        IStreamingAudioCapture? capture;
+        lock (_gate)
+        {
+            stream = _liveStream;
+            provider = _liveProvider;
+            capture = _liveCapture;
+            _liveStream = null;
+            _liveProvider = null;
+            _liveCapture = null;
+        }
+
+        if (stream is not null)
+        {
+            stream.Updated -= OnLiveUpdate;
+            if (capture is not null) capture.Pcm16kAvailable -= OnPcm16kAvailable;
+            try { await stream.FinishAsync().ConfigureAwait(false); } catch { }
+            try { await stream.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
+
+        try { provider?.Dispose(); } catch { }
+    }
+
+    private void StopLive()
+    {
+        IAsrStream? stream;
+        IAsrProvider? provider;
+        IStreamingAudioCapture? capture;
+        lock (_gate)
+        {
+            stream = _liveStream;
+            provider = _liveProvider;
+            capture = _liveCapture;
+            _liveStream = null;
+            _liveProvider = null;
+            _liveCapture = null;
+        }
+
+        if (stream is not null)
+        {
+            stream.Updated -= OnLiveUpdate;
+            if (capture is not null) capture.Pcm16kAvailable -= OnPcm16kAvailable;
+            try { stream.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+        }
+
+        try { provider?.Dispose(); } catch { }
     }
 
     public async Task<RecordingSnapshot> StopAsync()
@@ -144,6 +289,7 @@ public sealed class RecordingCoordinator : IRecorderController, IDisposable
         }
 
         lock (_gate) _capture = null;
+        await FinishLiveAsync().ConfigureAwait(false);
 
         var tracks = new List<RecordedTrackInfo>();
         foreach (var track in result.Tracks)
@@ -210,6 +356,7 @@ public sealed class RecordingCoordinator : IRecorderController, IDisposable
     public Task<RecordingSnapshot> CancelAsync()
     {
         _runCts?.Cancel();
+        StopLive();
 
         IAudioCapture? capture;
         lock (_gate) capture = _capture;
@@ -284,6 +431,7 @@ public sealed class RecordingCoordinator : IRecorderController, IDisposable
         _ticker?.Dispose();
         _runCts?.Cancel();
         _runCts?.Dispose();
+        StopLive();
         _capture?.Dispose();
     }
 }

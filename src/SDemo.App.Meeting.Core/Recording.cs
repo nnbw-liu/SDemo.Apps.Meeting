@@ -33,7 +33,9 @@ public sealed record RecordingSnapshot(
     double? Progress = null,
     IReadOnlyList<RecordedTrackInfo>? Tracks = null,
     string? Message = null,
-    string? ErrorCode = null)
+    string? ErrorCode = null,
+    string? LiveText = null,
+    IReadOnlyList<LiveTranscriptSegment>? LiveSegments = null)
 {
     public static RecordingSnapshot Idle { get; } = new(RecordingPhase.Idle);
 
@@ -79,6 +81,12 @@ public interface IAudioCapture : IDisposable
     void Start(bool includeLoopback);
 
     CaptureResult Stop();
+}
+
+/// <summary>能对外吐出实时 PCM（16k 单声道 s16le，供 ModelHost 实时转写）的采集适配。</summary>
+public interface IStreamingAudioCapture : IAudioCapture
+{
+    event Action<byte[]>? Pcm16kAvailable;
 }
 
 /// <summary>采集设备的来源。桌面实现基于 WASAPI；测试用假实现。</summary>

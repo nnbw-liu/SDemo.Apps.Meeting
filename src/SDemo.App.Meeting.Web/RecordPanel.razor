@@ -45,7 +45,23 @@
             <button class="btn-primary" @onclick="StopAsync" disabled="@_busy">停止并转写</button>
             <button class="btn-ghost" @onclick="CancelAsync" disabled="@_busy">取消</button>
         </div>
-        <p class="rec-hint">录音结束后自动转写；1 小时会议大约要 12–20 分钟。</p>
+        @if (Snap.LiveText is not null || (Snap.LiveSegments is { Count: > 0 }))
+        {
+            <div class="rec-live-transcript" aria-live="polite">
+                @if (Snap.LiveSegments is { Count: > 0 })
+                {
+                    @foreach (var seg in Snap.LiveSegments)
+                    {
+                        <div class="rec-live-final">@seg.Text</div>
+                    }
+                }
+                @if (!string.IsNullOrWhiteSpace(Snap.LiveText))
+                {
+                    <div class="rec-live-partial">@Snap.LiveText</div>
+                }
+            </div>
+        }
+        <p class="rec-hint">正在边说边转写（同一句会随上下文持续修订）；停止后自动整场定稿。</p>
     }
     else if (Snap.Phase == RecordingPhase.Transcribing)
     {

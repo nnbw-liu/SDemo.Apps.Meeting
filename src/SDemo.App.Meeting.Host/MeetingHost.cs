@@ -61,17 +61,28 @@ internal sealed class MeetingHost : IDisposable
         var wantsWhisper = requested is { Length: > 0 }
                            && (requested.Equals("whisper-cpp", StringComparison.OrdinalIgnoreCase)
                                || requested.Equals("whisper", StringComparison.OrdinalIgnoreCase));
+        var wantsModelHost = requested is { Length: > 0 }
+                             && requested.Equals("modelhost", StringComparison.OrdinalIgnoreCase);
 
         if (!wantsWhisper)
         {
+            var modelHost = new ModelHostAsrProvider();
+            var availability = modelHost.Probe();
+            if (availability.Available) return modelHost;
+            modelHost.Dispose();
+
+            if (wantsModelHost)
+                throw new MeetingException(MeetingErrorCodes.AsrUnavailable,
+                    $"ModelHost 不可用：{availability.Reason} {availability.Detail}");
+
             var qwen = new Qwen3AsrProvider();
-            var availability = qwen.Probe();
-            if (availability.Available) return qwen;
+            var qwenAvailability = qwen.Probe();
+            if (qwenAvailability.Available) return qwen;
             qwen.Dispose();
 
             if (requested is { Length: > 0 })
                 throw new MeetingException(MeetingErrorCodes.AsrUnavailable,
-                    $"qwen3-asr 不可用：{availability.Reason} {availability.Detail}");
+                    $"qwen3-asr 不可用：{qwenAvailability.Reason} {qwenAvailability.Detail}");
         }
 
         var store = ModelCatalog.Store;

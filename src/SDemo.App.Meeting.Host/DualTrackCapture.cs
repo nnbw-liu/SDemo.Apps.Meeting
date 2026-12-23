@@ -7,11 +7,17 @@ using SDemo.App.Meeting.Core;
 namespace SDemo.App.Meeting.Host;
 
 /// <summary>把 <see cref="DualTrackRecorder"/> 适配成 Core 认识的采集接口。</summary>
-internal sealed class DualTrackCapture : IAudioCapture
+internal sealed class DualTrackCapture : IStreamingAudioCapture
 {
     private readonly DualTrackRecorder _recorder;
 
-    public DualTrackCapture(DualTrackRecorder recorder) => _recorder = recorder;
+    public DualTrackCapture(DualTrackRecorder recorder)
+    {
+        _recorder = recorder;
+        _recorder.PcmAvailable += chunk => Pcm16kAvailable?.Invoke(chunk);
+    }
+
+    public event Action<byte[]>? Pcm16kAvailable;
 
     public void Start(bool includeLoopback) => _recorder.Start(includeLoopback);
 

@@ -28,6 +28,7 @@ public sealed class DualTrackRecorder : IDisposable
     {
         public IWaveIn? Capture;
         public WaveFileWriter? Writer;
+        public Pcm16kTap? Tap;
         public long Bytes;
         public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource FirstData = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -38,6 +39,7 @@ public sealed class DualTrackRecorder : IDisposable
             try { Writer?.Dispose(); } catch { }
             Capture = null;
             Writer = null;
+            Tap = null;
         }
     }
 
@@ -59,6 +61,9 @@ public sealed class DualTrackRecorder : IDisposable
     public string MicRawPath => Path.Combine(_outputDir, $"{_baseName}.mic.raw.wav");
     public string LoopRawPath => Path.Combine(_outputDir, $"{_baseName}.loop.raw.wav");
 
+    /// <summary>麦克风轨实时吐出的 16 kHz / 单声道 / 16-bit 小端 PCM（给 ModelHost 实时转写）。</summary>
+    public event Action<byte[]>? PcmAvailable;
+
     public void Start(bool includeLoopback = true)
     {
         if (IsRecording) throw new InvalidOperationException("已经在录音");
@@ -66,7 +71,7 @@ public sealed class DualTrackRecorder : IDisposable
 
         try
         {
-            _mic = StartTrack(OpenMicrophone, MicRawPath, "麦克风", requireData: true);
+            _mic = StartTrack(OpenMicrophone, MicRawPath, "麦克风", requireData: true, streamPcm: true);
 
             if (includeLoopback)
             {
@@ -127,7 +132,7 @@ public sealed class DualTrackRecorder : IDisposable
 
     private static IWaveIn OpenLoopback() => new WasapiLoopbackCapture();
 
-    private Track StartTrack(Func<IWaveIn> open, string path, string label, bool requireData)
+    private Track StartTrack(Func<IWaveIn> open, string path, string label, bool requireData, bool streamPcm = false)
     {
         var track = new Track();
 
@@ -137,14 +142,22 @@ public sealed class DualTrackRecorder : IDisposable
             {
                 track.Capture = open();
                 track.Writer = new WaveFileWriter(path, track.Capture.WaveFormat);
+                if (streamPcm)
+                {
+                    var tap = new Pcm16kTap(track.Capture.WaveFormat);
+                    tap.ChunkAvailable += chunk => PcmAvailable?.Invoke(chunk);
+                    track.Tap = tap;
+                }
 
                 var writer = track.Writer;
+                var tapLocal = track.Tap;
                 var first = track.FirstData;
                 track.Capture.DataAvailable += (_, e) =>
                 {
                     try
                     {
                         writer.Write(e.Buffer, 0, e.BytesRecorded);
+                        tapLocal?.Feed(e.Buffer, e.BytesRecorded);
                         Interlocked.Add(ref track.Bytes, e.BytesRecorded);
                         first.TrySetResult();
                     }
@@ -242,6 +255,108 @@ public sealed class DualTrackRecorder : IDisposable
         if (_disposed) return;
         _disposed = true;
         try { DisposeRecorders(); } catch { }
+    }
+
+    /// <summary>把采集设备原生格式（16-bit PCM / 32-bit float，单/双声道，任意采样率）流式转成 16k 单声道 s16le。</summary>
+    private sealed class Pcm16kTap
+    {
+        private readonly int _channels;
+        private readonly int _bits;
+        private readonly bool _isFloat;
+        private readonly double _step;
+        private double _pos;
+        private float _previous;
+        private bool _hasPrevious;
+        private readonly List<byte> _pending = new(4096);
+
+        public Pcm16kTap(WaveFormat format)
+        {
+            _channels = Math.Max(1, format.Channels);
+            _bits = format.BitsPerSample;
+            _isFloat = format.Encoding == WaveFormatEncoding.IeeeFloat && _bits == 32;
+            _step = Math.Max(1, format.SampleRate) / (double)MeetingConstants.TargetSampleRate;
+        }
+
+        public event Action<byte[]>? ChunkAvailable;
+
+        public void Feed(byte[] buffer, int bytes)
+        {
+            if (bytes <= 0) return;
+            var frameBytes = _channels * (_bits / 8);
+            if (frameBytes <= 0) return;
+            var frames = bytes / frameBytes;
+            if (frames <= 0) return;
+
+            var samples = new float[frames];
+            for (var f = 0; f < frames; f++)
+            {
+                var offset = f * frameBytes;
+                double sum = 0;
+                for (var c = 0; c < _channels; c++)
+                {
+                    var p = offset + c * (_bits / 8);
+                    if (_isFloat)
+                    {
+                        sum += BitConverter.ToSingle(buffer, p);
+                    }
+                    else if (_bits == 16)
+                    {
+                        sum += BitConverter.ToInt16(buffer, p) / 32768f;
+                    }
+                    else if (_bits == 24)
+                    {
+                        var v = buffer[p] | (buffer[p + 1] << 8) | ((sbyte)buffer[p + 2] << 16);
+                        sum += v / 8388608f;
+                    }
+                    else if (_bits == 32)
+                    {
+                        sum += BitConverter.ToInt32(buffer, p) / 2147483648f;
+                    }
+                }
+
+                samples[f] = (float)(sum / _channels);
+            }
+
+            var produced = new List<short>(Math.Max(1, (int)(frames / _step) + 2));
+            while (_pos + 1 < samples.Length || (!_hasPrevious && _pos == 0 && samples.Length > 1))
+            {
+                var index = (int)Math.Floor(_pos);
+                var frac = (float)(_pos - index);
+                float a, b;
+                if (index < 0)
+                {
+                    a = _previous;
+                    b = samples[0];
+                }
+                else
+                {
+                    a = samples[index];
+                    b = index + 1 < samples.Length ? samples[index + 1] : samples[index];
+                }
+
+                var value = a + (b - a) * frac;
+                produced.Add((short)Math.Clamp((int)Math.Round(value * 32767f), short.MinValue, short.MaxValue));
+                _pos += _step;
+            }
+
+            _pos -= samples.Length;
+            _previous = samples[^1];
+            _hasPrevious = true;
+
+            if (produced.Count == 0) return;
+            foreach (var sample in produced)
+            {
+                _pending.Add((byte)(sample & 0xFF));
+                _pending.Add((byte)((sample >> 8) & 0xFF));
+            }
+
+            if (_pending.Count >= 3200) // ~100ms
+            {
+                var chunk = _pending.ToArray();
+                _pending.Clear();
+                ChunkAvailable?.Invoke(chunk);
+            }
+        }
     }
 
     /// <summary>本机是否有可用的采集设备（没有就让 CLI 给出可读提示，而不是抛 COM 异常）。</summary>
