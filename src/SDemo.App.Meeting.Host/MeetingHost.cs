@@ -52,47 +52,16 @@ internal sealed class MeetingHost : IDisposable
     private IRecorderController? _recorder;
 
     /// <summary>
-    /// 界面录音的引擎：优先 Qwen3-ASR（若本机已发现模型 + llama-server，速度/准确率更好），
-    /// 否则回落到 whisper（带内存降档）。可用 SDEMO_MEETING_ASR_ENGINE=whisper-cpp|qwen3-asr 显式指定。
+    /// 界面录音/转写只走 ModelHost：本地模型由 ModelHost 统一加载与调度，Meeting 不允许绕过它直接启动本地模型。
     /// </summary>
     private IAsrProvider CreateRecordingProvider()
     {
-        var requested = Environment.GetEnvironmentVariable("SDEMO_MEETING_ASR_ENGINE");
-        var wantsWhisper = requested is { Length: > 0 }
-                           && (requested.Equals("whisper-cpp", StringComparison.OrdinalIgnoreCase)
-                               || requested.Equals("whisper", StringComparison.OrdinalIgnoreCase));
-        var wantsModelHost = requested is { Length: > 0 }
-                             && requested.Equals("modelhost", StringComparison.OrdinalIgnoreCase);
-
-        if (!wantsWhisper)
-        {
-            var modelHost = new ModelHostAsrProvider();
-            var availability = modelHost.Probe();
-            if (availability.Available) return modelHost;
-            modelHost.Dispose();
-
-            if (wantsModelHost)
-                throw new MeetingException(MeetingErrorCodes.AsrUnavailable,
-                    $"ModelHost 不可用：{availability.Reason} {availability.Detail}");
-
-            var qwen = new Qwen3AsrProvider();
-            var qwenAvailability = qwen.Probe();
-            if (qwenAvailability.Available) return qwen;
-            qwen.Dispose();
-
-            if (requested is { Length: > 0 })
-                throw new MeetingException(MeetingErrorCodes.AsrUnavailable,
-                    $"qwen3-asr 不可用：{qwenAvailability.Reason} {qwenAvailability.Detail}");
-        }
-
-        var store = ModelCatalog.Store;
-        if (!store.List().Any(m => m.Status == ModelStatus.Ready))
-        {
-            throw new MeetingException(MeetingErrorCodes.AsrUnavailable,
-                "还没有可用的转写模型。先执行 `meeting models --import <模型文件>`，或安装自带模型的完整包。");
-        }
-
-        return AsrEngineCatalog.CreateWhisperWithFallback(ModelCatalog);
+        var modelHost = new ModelHostAsrProvider();
+        var availability = modelHost.Probe();
+        if (availability.Available) return modelHost;
+        modelHost.Dispose();
+        throw new MeetingException(MeetingErrorCodes.AsrUnavailable,
+            $"本地模型只能通过 ModelHost 调用；ModelHost 不可用：{availability.Reason} {availability.Detail}");
     }
 
     public McpHttpServer? Server { get; private set; }

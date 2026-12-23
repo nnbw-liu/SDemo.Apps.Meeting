@@ -331,20 +331,27 @@ public static class Program
         return 0;
     }
 
-    /// <summary>按引擎造 provider；whisper 走"带降档"的工厂（B4）。</summary>
+    /// <summary>按引擎造 provider；本地模型（whisper / qwen3 / 本地 chat-audio）只能通过 ModelHost 调用。</summary>
     private static IAsrProvider CreateProvider(MeetingHost app, Options o, string engineId)
     {
         var apiKey = o.Str("api-key") ?? Environment.GetEnvironmentVariable(AsrEngineCatalog.ApiKeyEnvVar);
+        var isLocalEngine = engineId.Equals(AsrEngineCatalog.Whisper, StringComparison.OrdinalIgnoreCase)
+                            || engineId.Equals("whisper", StringComparison.OrdinalIgnoreCase)
+                            || engineId.Equals("whispercpp", StringComparison.OrdinalIgnoreCase)
+                            || engineId.Equals(AsrEngineCatalog.Qwen3Asr, StringComparison.OrdinalIgnoreCase)
+                            || engineId.Equals("qwen3", StringComparison.OrdinalIgnoreCase)
+                            || engineId.Equals("qwen3-asr-0.6b", StringComparison.OrdinalIgnoreCase)
+                            || engineId.Equals(AsrEngineCatalog.ChatAudio, StringComparison.OrdinalIgnoreCase)
+                            || engineId.Equals("chat-audio", StringComparison.OrdinalIgnoreCase)
+                            || engineId.Equals("chat_audio", StringComparison.OrdinalIgnoreCase);
+        if (isLocalEngine)
+        {
+            throw MeetingException.Invalid("本地模型只能通过 ModelHost 调用；请使用 --engine modelhost");
+        }
 
-        var isWhisper = engineId.Equals(AsrEngineCatalog.Whisper, StringComparison.OrdinalIgnoreCase)
-                        || engineId.Equals("whisper", StringComparison.OrdinalIgnoreCase)
-                        || engineId.Equals("whispercpp", StringComparison.OrdinalIgnoreCase);
-
-        return isWhisper
-            ? AsrEngineCatalog.CreateWhisperWithFallback(app.ModelCatalog, o.Str("whisper-model"))
-            : AsrEngineCatalog.Create(engineId, app.ModelCatalog, o.Str("base-url"), o.Str("model"),
-                o.Str("whisper-model"), apiKey, o.Flag("allow-remote"),
-                o.Str("qwen-dir"), o.Str("llama-server"));
+        return AsrEngineCatalog.Create(engineId, app.ModelCatalog, o.Str("base-url"), o.Str("model"),
+            o.Str("whisper-model"), apiKey, o.Flag("allow-remote"),
+            o.Str("qwen-dir"), o.Str("llama-server"));
     }
 
     private static TranscriptionOptions BuildOptions(Options o, string? language) =>        new(
